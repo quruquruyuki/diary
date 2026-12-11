@@ -89,6 +89,17 @@
   .savebar .primary { max-width: 608px; margin: 0 auto; display: block; }
   .draft-note { text-align: center; font-size: 12px; color: var(--sub); margin-top: 6px; min-height: 1em; }
 
+  .notify-card { margin-top: 28px; }
+  .notify-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .notify-row strong { font-size: 15px; }
+  .notify-note { font-size: 12px; color: var(--sub); margin-top: 6px; line-height: 1.5; }
+  .switch { position: relative; width: 52px; height: 32px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch span { position: absolute; inset: 0; border-radius: 999px; background: var(--line); transition: background .15s; }
+  .switch span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 26px; height: 26px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2); transition: transform .15s; }
+  .switch input:checked + span { background: var(--accent); }
+  .switch input:checked + span::after { transform: translateX(20px); }
+  .switch input:disabled + span { opacity: .5; }
   .footer-links { text-align: center; margin-top: 28px; font-size: 13px; }
   .footer-links button { color: var(--sub); text-decoration: underline; }
 
@@ -153,6 +164,15 @@
     <h3>💬 過去の自分との対話</h3>
   </div>
   <div id="questions"></div>
+
+  <div class="card notify-card">
+    <div class="notify-row">
+      <strong>🔔 毎晩21:30に「書きましょう」通知</strong>
+      <label class="switch"><input type="checkbox" id="notifyOn"><span></span></label>
+    </div>
+    <div class="notify-note" id="notifyNote">その日の日記をもう保存していれば、通知はお休みします。</div>
+    <div class="q-actions hidden" id="notifyTestRow"><button class="q-btn" id="notifyTest">テスト通知を送る</button></div>
+  </div>
 
   <div class="footer-links"><button id="logoutBtn">ログアウト</button></div>
 </main>
@@ -494,6 +514,7 @@ function showApp() {
   $("login").classList.add("hidden");
   $("app").classList.remove("hidden"); $("savebar").classList.remove("hidden");
   openDate(todayStr());
+  refreshNotifyUI();
 }
 
 // ===== イベント =====
@@ -517,6 +538,82 @@ $("saveBtn").onclick = save;
 for (const id of ["events", "feelings"]) {
   $(id).addEventListener("input", () => { autoGrow($(id)); saveDraft(); });
 }
+
+// ===== 毎晩21:30の通知（Web Push。送るのは Supabase の diary-reminder 関数）=====
+const VAPID_PUB = "BN_aO41_FHoafusq8YvoOLTkemdwn8VImt1dgYfJiH-0C6xnIgw24OlAJr08IU4B331TYofTQPvulxrFLMj25dU"; // 公開鍵（運動ログと共通）
+const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const isStandalone = () => window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+let swReg = null;
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js").then((r) => { swReg = r; }).catch((e) => console.warn("sw", e));
+}
+function b64u(s) {
+  const pad = "=".repeat((4 - (s.length % 4)) % 4);
+  const raw = atob((s + pad).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+}
+async function reminderApi(body) {
+  const { data, error } = await sb.functions.invoke("diary-reminder", { body });
+  if (error) {
+    let msg = error.message;
+    try { const j = await error.context.json(); if (j?.error) msg = j.error; } catch {}
+    throw new Error(msg);
+  }
+  return data;
+}
+async function currentSub() {
+  if (!pushSupported()) return null;
+  const reg = swReg || await navigator.serviceWorker.ready;
+  return reg.pushManager.getSubscription();
+}
+function setNotifyUI(on, note) {
+  $("notifyOn").checked = on;
+  $("notifyTestRow").classList.toggle("hidden", !on);
+  if (note) $("notifyNote").textContent = note;
+}
+async function refreshNotifyUI() {
+  if (!pushSupported() || !isStandalone()) {
+    $("notifyOn").disabled = true;
+    setNotifyUI(false, "ホーム画面に追加した日記アプリから開くと設定できます（Safariで開いているときは使えません）。");
+    return;
+  }
+  try {
+    const sub = await currentSub();
+    if (!sub || Notification.permission !== "granted") { setNotifyUI(false); return; }
+    const { subscribed } = await reminderApi({ action: "status", endpoint: sub.endpoint });
+    setNotifyUI(subscribed);
+  } catch (e) { console.warn("notify status", e); }
+}
+async function enableNotify() {
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") throw new Error("通知が許可されませんでした。iPhoneの設定 → 通知 → 日記 から許可できます");
+  const reg = swReg || await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64u(VAPID_PUB) });
+  await reminderApi({ action: "subscribe", sub: sub.toJSON() });
+}
+async function disableNotify() {
+  const sub = await currentSub();
+  if (sub) { await reminderApi({ action: "unsubscribe", endpoint: sub.endpoint }); await sub.unsubscribe(); }
+}
+$("notifyOn").addEventListener("change", async () => {
+  const want = $("notifyOn").checked;
+  $("notifyOn").disabled = true;
+  try {
+    if (want) { await enableNotify(); setNotifyUI(true); toast("毎晩21:30に通知します"); }
+    else { await disableNotify(); setNotifyUI(false); toast("通知をオフにしました"); }
+  } catch (e) {
+    setNotifyUI(!want);
+    toast("うまくいきませんでした：" + (e.message || e), true);
+  }
+  $("notifyOn").disabled = false;
+});
+$("notifyTest").onclick = async () => {
+  try {
+    const r = await reminderApi({ action: "test" });
+    toast(r.sent ? "テスト通知を送りました" : "送り先が見つかりませんでした。通知を一度オフ→オンにしてください", !r.sent);
+  } catch (e) { toast("送れませんでした：" + e.message, true); }
+};
 
 // ===== 起動 =====
 (async () => {
