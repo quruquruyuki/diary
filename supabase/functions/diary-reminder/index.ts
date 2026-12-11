@@ -102,12 +102,29 @@ async function allSubs(): Promise<Sub[]> {
   return data ?? [];
 }
 
+// 通知の文言（15種類）。日付ごとに順番に回すので、15日間は同じ文言が出ない
 const REMINDERS = [
   "今日はどんな一日でしたか？",
   "寝る前に、今日のことを少しだけ残しておきましょう",
   "一行だけでもOK。今日の出来事を書いておきましょう",
   "1か月前・1年前の自分からの問いが待っています",
+  "今日いちばん笑ったのは、どんな瞬間でしたか？",
+  "1年後の自分が、今日の日記を読むのを楽しみにしています",
+  "今日のモヤモヤ、書くと少し軽くなるかもしれません",
+  "今日の「よかったこと」をひとつ教えてください",
+  "何もない日こそ、書いておくと後で宝物になります",
+  "今日がんばった自分に、一言かけてあげましょう",
+  "今日、ふと思いついたことはありましたか？",
+  "3分だけ、今日の自分と向き合ってみませんか",
+  "今日の出来事、忘れないうちにメモしておきましょう",
+  "子どもたちとの今日のひとコマ、残しておきませんか？",
+  "明日の自分へ。今日のことを書いて渡しておきましょう",
 ];
+// 日本時間の日付から、その日の文言を選ぶ
+function todaysMessage() {
+  const day = Math.floor((Date.now() + 9 * 3600_000) / 86400_000);
+  return REMINDERS[day % REMINDERS.length];
+}
 
 async function requireUser(req: Request) {
   const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
@@ -129,7 +146,7 @@ Deno.serve(async (req) => {
     if (key) {
       if (key !== (await cronKey())) return json({ error: "forbidden" }, 403);
       if (!body.force && (await hasDiaryToday())) return json({ ok: true, skipped: "already written" });
-      const msg = REMINDERS[Math.floor(Math.random() * REMINDERS.length)];
+      const msg = todaysMessage();
       const sent = await send(await allSubs(), { title: "📓 日記を書きましょう", body: msg });
       return json({ ok: true, sent });
     }
